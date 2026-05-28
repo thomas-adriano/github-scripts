@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import httpx
+from pydantic import SecretStr
+
+GITHUB_API = "https://api.github.com"
+SEARCH_RESULT_LIMIT = 1000  # GitHub Search API hard cap
+PER_PAGE = 100
+RATE_LIMIT_FLOOR = 5
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    id: int
+    title: str
+    repository: str
+    author: str
+    created_at: datetime
+    merged_at: datetime
+    comments: int
+    review_comments: int
+
+
+def build_query(
+    *,
+    start: date,
+    end: date,
+    authors: list[str],
+    orgs: list[str],
+    repos: list[str],
+) -> str:
+    if not orgs and not repos:
+        raise ValueError("search scope is required: provide at least one org or repo")
+    parts = ["is:pr", "is:merged", f"merged:{start.isoformat()}..{end.isoformat()}"]
+    parts.extend(f"author:{u}" for u in authors)
+    parts.extend(f"org:{o}" for o in orgs)
+    parts.extend(f"repo:{r}" for r in repos)
+    return " ".join(parts)
+
+
+def _parse_dt(value: str) -> datetime:
+    # GitHub timestamps end in "Z"; datetime.fromisoformat handles that on 3.11+
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _maybe_sleep_for_rate_limit(response: httpx.Response) -> None:
+    remaining = response.headers.get("X-RateLimit-Remaining")
+    reset = response.headers.get("X-RateLimit-Reset")
+    if remaining is None or reset is None:
+        return
+    try:
+        if int(remaining) > RATE_LIMIT_FLOOR:
+            return
+        wait = max(0, int(reset) - int(time.time())) + 1
+    except ValueError:
+        return
+    if wait > 0:
+        log.warning("rate limit low (%s left); sleeping %ss until reset", remaining, wait)
+        time.sleep(wait)
+
+
+def _search_page(
+    client: httpx.Client,
+    *,
+    query: str,
+    page: int,
+    headers: dict[str, str],
+) -> tuple[list[dict[str, Any]], int]:
+    response = client.get(
+        "/search/issues",
+        params={"q": query, "per_page": str(PER_PAGE), "page": str(page)},
+        headers=headers,
+    )
+    response.raise_for_status()
+    _maybe_sleep_for_rate_limit(response)
+    body = response.json()
+    return body.get("items", []), int(body.get("total_count", 0))
+
+
+def _fetch_window(
+    client: httpx.Client,
+    *,
+    start: date,
+    end: date,
+    authors: list[str],
+    orgs: list[str],
+    repos: list[str],
+    headers: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Recursively fetch a date window, bisecting if total_count exceeds the API cap."""
+    query = build_query(start=start, end=end, authors=authors, orgs=orgs, repos=repos)
+    first_items, total = _search_page(client, query=query, page=1, headers=headers)
+
+    if total > SEARCH_RESULT_LIMIT:
+        if start < end:
+            delta = (end - start).days
+            mid = start + timedelta(days=delta // 2)
+            log.info(
+                "window %s..%s yields %d > %d; bisecting at %s",
+                start, end, total, SEARCH_RESULT_LIMIT, mid,
+            )
+            left = _fetch_window(
+                client, start=start, end=mid,
+                authors=authors, orgs=orgs, repos=repos, headers=headers,
+            )
+            right = _fetch_window(
+                client, start=mid + timedelta(days=1), end=end,
+                authors=authors, orgs=orgs, repos=repos, headers=headers,
+            )
+            return left + right
+        # Single-day window can't be bisected further; results will be truncated
+        # to the API's hard cap. Surface this loudly so the user can narrow scope.
+        log.warning(
+            "single day %s yields %d > %d; results will be truncated to the API cap",
+            start, total, SEARCH_RESULT_LIMIT,
+        )
+
+    items = list(first_items)
+    fetched = len(items)
+    page = 1
+    while fetched < total and fetched < SEARCH_RESULT_LIMIT:
+        page += 1
+        next_items, _ = _search_page(client, query=query, page=page, headers=headers)
+        if not next_items:
+            break
+        items.extend(next_items)
+        fetched = len(items)
+    return items
+
+
+def _fetch_pr_detail(
+    client: httpx.Client, search_item: dict[str, Any], headers: dict[str, str]
+) -> dict[str, Any]:
+    pr_url = search_item["pull_request"]["url"]
+    path = pr_url[len(GITHUB_API):] if pr_url.startswith(GITHUB_API) else pr_url
+    response = client.get(path, headers=headers)
+    response.raise_for_status()
+    _maybe_sleep_for_rate_limit(response)
+    return response.json()
+
+
+def _to_pull_request(detail: dict[str, Any]) -> PullRequest:
+    return PullRequest(
+        id=int(detail["id"]),
+        title=detail["title"],
+        repository=detail["base"]["repo"]["full_name"],
+        author=detail["user"]["login"],
+        created_at=_parse_dt(detail["created_at"]),
+        merged_at=_parse_dt(detail["merged_at"]),
+        comments=int(detail.get("comments", 0)),
+        review_comments=int(detail.get("review_comments", 0)),
+    )
+
+
+def search_merged_prs(
+    *,
+    token: SecretStr,
+    start: date,
+    end: date,
+    authors: list[str],
+    orgs: list[str],
+    repos: list[str],
+    client: httpx.Client | None = None,
+) -> list[PullRequest]:
+    headers = {
+        "Authorization": f"Bearer {token.get_secret_value()}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "github-scripts",
+    }
+    owns_client = client is None
+    client = client or httpx.Client(base_url=GITHUB_API, timeout=30.0)
+    try:
+        items = _fetch_window(
+            client,
+            start=start, end=end,
+            authors=authors, orgs=orgs, repos=repos,
+            headers=headers,
+        )
+
+        seen: dict[int, PullRequest] = {}
+        for item in items:
+            item_id = int(item["id"])
+            if item_id in seen:
+                continue
+            detail = _fetch_pr_detail(client, item, headers)
+            seen[item_id] = _to_pull_request(detail)
+        return list(seen.values())
+    finally:
+        if owns_client:
+            client.close()
