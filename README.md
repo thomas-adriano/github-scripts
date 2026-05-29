@@ -95,7 +95,27 @@ can be repeated or comma-separated, and the two forms are equivalent.
 
 ## Development
 
+### Setup
+
+After cloning and running `uv sync`, install the git hooks:
+
 ```sh
-uv run pytest -v        # run the test suite
-uv run ruff check .     # lint
+uv run pre-commit install                          # wires up the pre-commit stage
+uv run pre-commit install --hook-type commit-msg   # wires up the commit-msg stage
+```
+
+The `commit-msg` hook enforces [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+Examples of valid commit messages:
+
+```
+feat: add CSV export for closed PRs
+fix: handle missing merge date in API response
+chore: bump httpx to 0.28
+```
+
+### Commands
+
+```sh
+uv run pytest -v             # run the test suite
+uv run pre-commit run --all-files   # lint (same check as CI)
 ```
