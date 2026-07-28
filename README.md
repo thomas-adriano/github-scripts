@@ -1,6 +1,8 @@
 # github-scripts
 
-A small CLI that exports merged GitHub pull requests in a given date range to a CSV file.
+A small CLI that exports merged GitHub pull requests to a CSV file. `START_DATE` bounds
+the PR's creation ("open") date and `END_DATE` bounds its merge date — only PRs opened
+on or after `START_DATE` **and** merged on or before `END_DATE` are included.
 Filter by author(s) and scope the search to specific orgs and/or repos.
 
 ## Requirements
@@ -27,8 +29,8 @@ CLI flags override anything set in `.env`. `end-date` defaults to today if not p
 | Variable       | Type            | Required | Example                                   | Notes |
 |----------------|-----------------|----------|-------------------------------------------|-------|
 | `GITHUB_TOKEN` | string          | yes      | `ghp_xxx...`                              | Personal access token |
-| `START_DATE`   | `YYYY-MM-DD`    | yes\*    | `2026-01-01`                              | \*Required at runtime; may come from CLI |
-| `END_DATE`     | `YYYY-MM-DD`    | no       | `2026-03-31`                              | Defaults to today |
+| `START_DATE`   | `YYYY-MM-DD`    | yes\*    | `2026-01-01`                              | Inclusive lower bound on PR creation date; \*required at runtime, may come from CLI |
+| `END_DATE`     | `YYYY-MM-DD`    | no       | `2026-03-31`                              | Inclusive upper bound on PR merge date; defaults to today |
 | `AUTHORS`    | comma-separated | no       | `alice,bob`                               | Filter PR authors; empty = all authors |
 | `ORGS`         | comma-separated | no       | `org1,org2`                   | Scope search to these orgs |
 | `REPOS`        | comma-separated | no       | `org1/alpha,org2/beta`     | Scope search to these repos (owner/name) |
@@ -41,7 +43,7 @@ At least one of `ORGS` / `REPOS` (or their CLI equivalents) must be provided —
 ```
 usage: pr-report [-h] [--authors LOGIN] [--start-date START_DATE]
                  [--end-date END_DATE] [--org ORG] [--repo OWNER/NAME]
-                 [--output-dir OUTPUT_DIR]
+                 [--output-dir OUTPUT_DIR] [--open-only] [--not-approved]
 ```
 
 ### Examples
@@ -66,6 +68,12 @@ uv run pr-report --authors alice,bob --org org1,org2 \
 
 # Custom output location:
 uv run pr-report --start-date 2026-04-01 --output-dir ~/reports
+
+# Currently-open PRs for an author (date window ignored, no --start-date needed):
+uv run pr-report --open-only --authors alice --org org1
+
+# Only open PRs that have no approval yet:
+uv run pr-report --open-only --not-approved --authors alice --org org1
 ```
 
 ## Output
@@ -73,20 +81,37 @@ uv run pr-report --start-date 2026-04-01 --output-dir ~/reports
 Files are written to `OUTPUT_DIR` with the pattern:
 
 ```
-prs_<start>_to_<end>_<YYYYMMDDTHHMMSS>.csv
+prs_<start>_to_<end>_<YYYYMMDDTHHMMSS>.csv      # default (merged PRs)
+open_prs_<run-date>_<YYYYMMDDTHHMMSS>.csv       # with --open-only
 ```
 
 Columns:
 
-| Column               | Source |
-|----------------------|--------|
-| `PR Title`           | PR title |
-| `repository`         | Repo the PR was merged into (`owner/name`) |
-| `authors`            | PR author login |
-| `pr open date`       | PR creation date (UTC, `YYYY-MM-DD`) |
-| `pr merge date`      | PR merge date (UTC, `YYYY-MM-DD`) |
-| `pr elapsed days`    | Calendar days between open and merge |
-| `amount of comments` | Issue comments + review comments |
+| Column                    | Source |
+|---------------------------|--------|
+| `PR Title`                | PR title |
+| `repository`              | Repo the PR belongs to (`owner/name`) |
+| `authors`                 | PR author login |
+| `pr open date`            | PR creation date (UTC, `YYYY-MM-DD`) |
+| `pr merge date`           | PR merge date (UTC, `YYYY-MM-DD`); blank with `--open-only` |
+| `pr elapsed days`         | Calendar days between open and merge; with `--open-only`, between open and the run date |
+| `amount of comments`      | Issue comments + review comments |
+| `approved-to-merged days` | Calendar days from first review (any state) to merge, falling back to full elapsed days if never reviewed; blank with `--open-only` |
+| `PR link`                 | PR URL |
+
+### `--open-only`
+
+Lists every PR currently open for the scope, ignoring the date window
+(`--start-date` / `--end-date` are not required and are ignored if passed).
+Because open PRs have no merge date, `pr merge date` and `approved-to-merged days`
+are left blank, and `pr elapsed days` is measured from the PR creation date to the
+date the command was run.
+
+#### `--not-approved`
+
+Used together with `--open-only`, restricts the report to open PRs that have no
+approval yet (any review with state `APPROVED` excludes the PR). Passing
+`--not-approved` without `--open-only` is an error.
 
 ## Precedence
 

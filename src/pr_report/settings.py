@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     orgs: Annotated[list[str], NoDecode] = Field(default_factory=list)
     repos: Annotated[list[str], NoDecode] = Field(default_factory=list)
     output_dir: Path = Path("./output")
+    open_only: bool = False
+    not_approved: bool = False
 
     @field_validator("authors", "orgs", "repos", mode="before")
     @classmethod
@@ -47,10 +49,12 @@ def resolve_settings(base: Settings, cli_overrides: dict[str, Any]) -> Settings:
 
     CLI overrides win when they carry a meaningful value (not None and, for lists,
     not empty). The merged settings are then validated:
-      * start_date must be set
-      * end_date defaults to today() if unset
-      * end_date must be >= start_date
+      * not_approved is only valid together with open_only
       * at least one of orgs/repos must be provided (search scope is required)
+      * unless open_only is set:
+          - start_date must be set
+          - end_date defaults to today() if unset
+          - end_date must be >= start_date
     """
     effective: dict[str, Any] = {}
     for key, value in cli_overrides.items():
@@ -62,14 +66,22 @@ def resolve_settings(base: Settings, cli_overrides: dict[str, Any]) -> Settings:
 
     merged = base.model_copy(update=effective)
 
-    if merged.start_date is None:
-        raise ValueError("start-date is required (set START_DATE in .env or pass --start-date)")
+    if merged.not_approved and not merged.open_only:
+        raise ValueError("--not-approved requires --open-only")
 
-    if merged.end_date is None:
-        merged = merged.model_copy(update={"end_date": date.today()})
+    # In open-only mode there is no merge-date window, so the date validations
+    # do not apply; --start-date / --end-date (if set) are simply ignored.
+    if not merged.open_only:
+        if merged.start_date is None:
+            raise ValueError(
+                "start-date is required (set START_DATE in .env or pass --start-date)"
+            )
 
-    if merged.end_date < merged.start_date:
-        raise ValueError("end-date must be on or after start-date")
+        if merged.end_date is None:
+            merged = merged.model_copy(update={"end_date": date.today()})
+
+        if merged.end_date < merged.start_date:
+            raise ValueError("end-date must be on or after start-date")
 
     if not merged.orgs and not merged.repos:
         raise ValueError(

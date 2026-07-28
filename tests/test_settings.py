@@ -123,6 +123,38 @@ def test_resolve_settings_requires_scope(tmp_path: Path) -> None:
         resolve_settings(base, cli_overrides={})
 
 
+def test_resolve_settings_open_only_does_not_require_start_date(tmp_path: Path) -> None:
+    env_file = _write_env(tmp_path, "GITHUB_TOKEN=tok\nORGS=org1\n")
+    base = Settings(_env_file=env_file)
+    resolved = resolve_settings(base, cli_overrides={"open_only": True})
+    assert resolved.open_only is True
+    assert resolved.start_date is None
+
+
+def test_resolve_settings_open_only_still_requires_scope(tmp_path: Path) -> None:
+    env_file = _write_env(tmp_path, "GITHUB_TOKEN=tok\n")
+    base = Settings(_env_file=env_file)
+    with pytest.raises(ValueError, match="org.*repo"):
+        resolve_settings(base, cli_overrides={"open_only": True})
+
+
+def test_resolve_settings_not_approved_requires_open_only(tmp_path: Path) -> None:
+    env_file = _write_env(tmp_path, "GITHUB_TOKEN=tok\nORGS=org1\n")
+    base = Settings(_env_file=env_file)
+    with pytest.raises(ValueError, match="open[- ]only"):
+        resolve_settings(base, cli_overrides={"not_approved": True})
+
+
+def test_resolve_settings_not_approved_with_open_only_ok(tmp_path: Path) -> None:
+    env_file = _write_env(tmp_path, "GITHUB_TOKEN=tok\nORGS=org1\n")
+    base = Settings(_env_file=env_file)
+    resolved = resolve_settings(
+        base, cli_overrides={"open_only": True, "not_approved": True}
+    )
+    assert resolved.open_only is True
+    assert resolved.not_approved is True
+
+
 def test_settings_token_is_secret(tmp_path: Path) -> None:
     env_file = _write_env(tmp_path, "GITHUB_TOKEN=verysecret\nSTART_DATE=2026-01-01\nORGS=l\n")
     s = Settings(_env_file=env_file)

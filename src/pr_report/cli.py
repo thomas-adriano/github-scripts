@@ -35,14 +35,14 @@ def build_parser() -> argparse.ArgumentParser:
         dest="start_date",
         type=_parse_iso_date,
         default=None,
-        help="Inclusive start of merged-at window (YYYY-MM-DD).",
+        help="Inclusive lower bound on PR creation date (YYYY-MM-DD).",
     )
     parser.add_argument(
         "--end-date",
         dest="end_date",
         type=_parse_iso_date,
         default=None,
-        help="Inclusive end of merged-at window (YYYY-MM-DD, default: today).",
+        help="Inclusive upper bound on PR merge date (YYYY-MM-DD, default: today).",
     )
     parser.add_argument(
         "--org",
@@ -67,6 +67,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory to write the CSV file into (created if missing).",
     )
+    parser.add_argument(
+        "--open-only",
+        dest="open_only",
+        action="store_true",
+        default=None,
+        help=(
+            "List all currently-open PRs for the scope, ignoring the date window. "
+            "'pr merge date' and 'approved-to-merged days' are left blank; "
+            "'pr elapsed days' counts from creation to today."
+        ),
+    )
+    parser.add_argument(
+        "--not-approved",
+        dest="not_approved",
+        action="store_true",
+        default=None,
+        help=(
+            "Only include open PRs that have no approval yet. "
+            "Requires --open-only."
+        ),
+    )
     return parser
 
 
@@ -88,6 +109,8 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
         "orgs": _flatten_csv_list(ns.orgs),
         "repos": _flatten_csv_list(ns.repos),
         "output_dir": ns.output_dir,
+        "open_only": ns.open_only,
+        "not_approved": ns.not_approved,
     }
 
 
@@ -106,15 +129,25 @@ def main(argv: list[str] | None = None) -> int:
         log.error("configuration error: %s", exc)
         return 2
 
-    log.info(
-        "searching merged PRs %s..%s authors=%s orgs=%s repos=%s",
-        settings.start_date,
-        settings.end_date,
-        settings.authors or "<any>",
-        settings.orgs or "<none>",
-        settings.repos or "<none>",
-    )
-    assert settings.start_date is not None and settings.end_date is not None  # narrowed
+    if settings.open_only:
+        log.info(
+            "searching open PRs%s authors=%s orgs=%s repos=%s",
+            " (not approved)" if settings.not_approved else "",
+            settings.authors or "<any>",
+            settings.orgs or "<none>",
+            settings.repos or "<none>",
+        )
+    else:
+        log.info(
+            "searching merged PRs %s..%s authors=%s orgs=%s repos=%s",
+            settings.start_date,
+            settings.end_date,
+            settings.authors or "<any>",
+            settings.orgs or "<none>",
+            settings.repos or "<none>",
+        )
+        assert settings.start_date is not None and settings.end_date is not None  # narrowed
+
     prs = search_merged_prs(
         token=settings.github_token,
         start=settings.start_date,
@@ -122,12 +155,17 @@ def main(argv: list[str] | None = None) -> int:
         authors=settings.authors,
         orgs=settings.orgs,
         repos=settings.repos,
+        open_only=settings.open_only,
+        not_approved=settings.not_approved,
     )
+    run_date = date.today()
     output_path = write_csv(
         prs,
         output_dir=settings.output_dir,
         start=settings.start_date,
         end=settings.end_date,
+        open_only=settings.open_only,
+        run_date=run_date,
     )
     log.info("wrote %d rows to %s", len(prs), output_path)
     return 0
