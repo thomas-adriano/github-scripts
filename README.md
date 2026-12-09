@@ -14,7 +14,7 @@ Filter by author(s) and scope the search to specific orgs and/or repos.
 ## Setup
 
 ```sh
-cd ~/git/github-scripts
+cd github-scripts
 uv sync
 cp .env.example .env
 # then edit .env and set GITHUB_TOKEN (and any other defaults you want)
